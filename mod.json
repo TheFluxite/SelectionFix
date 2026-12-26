@@ -1,0 +1,34 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091",
+		"android": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
+	},
+	"id": "ashley.selection-fix",
+	"name": "Ashley's Selection Fix",
+	"version": "v1.0.0",
+	"developer": "ashley",
+	"description": "The editor selects the object you actually see and click, instead of whatever hitbox happens to be there.",
+	"settings": {
+		"enabled": {
+			"type": "bool",
+			"name": "Enabled",
+			"description": "Clicks select the <cg>frontmost visible object</c> under the cursor. Click the same spot again to reach the object behind it.",
+			"default": true
+		},
+		"swipe": {
+			"type": "bool",
+			"name": "Fix Swipe",
+			"description": "Swipe selects only objects whose <cg>visible parts</c> touch the swipe box.",
+			"default": true
+		},
+		"hollow": {
+			"type": "bool",
+			"name": "Select Empty Middles",
+			"description": "If you click or swipe where <cy>nothing visible</c> is, objects with an empty middle, like outline blocks, can still be selected.",
+			"default": true
+		}
+	}
+}

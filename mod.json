@@ -8,7 +8,7 @@
 	},
 	"id": "ashley.selection-fix",
 	"name": "Ashley's Selection Fix",
-	"version": "v1.0.1",
+	"version": "v1.0.0",
 	"developer": "ashley",
 	"description": "The editor selects the object you actually see and click, instead of whatever hitbox happens to be there.",
 	"settings": {

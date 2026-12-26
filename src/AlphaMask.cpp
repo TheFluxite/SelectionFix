@@ -1,5 +1,6 @@
 #include "AlphaMask.hpp"
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <tuple>
 
@@ -35,6 +36,41 @@ namespace {
         glDeleteFramebuffers(1, &buffer);
         return texels;
     }
+
+    float cross(CCPoint const& a, CCPoint const& b, CCPoint const& c) {
+        return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    }
+
+    void findOutline(AlphaMask& mask) {
+        // The first and last visible texel of each row are enough. Going down the rows with
+        // sorted ends gives both halves of the hull (Andrew's monotone chain, along y).
+        std::vector<CCPoint> left, right;
+        auto add = [](std::vector<CCPoint>& chain, CCPoint const& point, float side) {
+            while (chain.size() >= 2 && cross(chain[chain.size() - 2], chain.back(), point) * side <= 0) {
+                chain.pop_back();
+            }
+            chain.push_back(point);
+        };
+        for (int y = mask.y; y < mask.y + mask.height; y++) {
+            int first = mask.x, last = mask.x + mask.width - 1;
+            while (first <= last && mask.at(first, y).alpha < AlphaMask::MIN_ALPHA) first++;
+            while (last >= first && mask.at(last, y).alpha < AlphaMask::MIN_ALPHA) last--;
+            if (first > last) continue;
+            for (int edge : { y, y + 1 }) {
+                add(left, ccp(first, edge), -1);
+                add(right, ccp(last + 1, edge), 1);
+            }
+        }
+        mask.outline = std::move(right);
+        mask.outline.insert(mask.outline.end(), left.rbegin(), left.rend());
+
+        auto const& o = mask.outline;
+        for (size_t i = 0; i < o.size(); i++) {
+            auto const& next = o[(i + 1) % o.size()];
+            mask.outlineArea += (o[i].x * next.y - o[i].y * next.x) / 2;
+        }
+        mask.outlineArea = std::abs(mask.outlineArea);
+    }
 }
 
 AlphaMask const& AlphaMask::get(CCTexture2D* texture, int x, int y, int width, int height) {
@@ -43,6 +79,7 @@ AlphaMask const& AlphaMask::get(CCTexture2D* texture, int x, int y, int width, i
 
     if (s_cachedBytes > MAX_CACHED_BYTES) clearCache();
     AlphaMask mask { x, y, width, height, readTexels(texture->getName(), x, y, width, height) };
+    findOutline(mask);
     s_cachedBytes += mask.texels.size() * sizeof(Texel);
     return s_cache.emplace(key, std::move(mask)).first->second;
 }

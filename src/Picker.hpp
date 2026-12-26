@@ -12,7 +12,7 @@ namespace picker {
     };
 
     // All selectable objects at a point of the object layer: visible hits first, then near
-    // misses, then hollow ones, each from front to back.
+    // misses, both from front to back, then hollow ones from small to large.
     // `boxHits` is what the game itself found. It is only used for objects without any sprite.
     std::vector<Candidate> atPoint(
         LevelEditorLayer* editor, cocos2d::CCPoint const& point, cocos2d::CCArray* boxHits

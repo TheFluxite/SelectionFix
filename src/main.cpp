@@ -32,8 +32,12 @@ namespace {
     GameObject* pickForClick(
         LevelEditorLayer* editor, CCPoint const& point, std::vector<picker::Candidate> const& candidates
     ) {
+        // Never goes on from visible objects to ones with nothing to see at this spot.
         std::vector<GameObject*> objects;
+        auto best = Hit::None;
         for (auto const& c : candidates) {
+            if (!objects.empty() && c.hit != best) break;
+            best = c.hit;
             if (editor->m_editorUI->canSelectObject(c.object)) objects.push_back(c.object);
         }
         if (objects.empty()) return nullptr;

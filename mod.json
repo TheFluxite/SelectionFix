@@ -8,14 +8,14 @@
 	},
 	"id": "ashley.selection-fix",
 	"name": "Ashley's Selection Fix",
-	"version": "v1.0.0",
+	"version": "v1.0.1",
 	"developer": "ashley",
 	"description": "The editor selects the object you actually see and click, instead of whatever hitbox happens to be there.",
 	"settings": {
 		"enabled": {
 			"type": "bool",
 			"name": "Enabled",
-			"description": "Clicks select the <cg>frontmost visible object</c> under the cursor. Click the same spot again to reach the object behind it.",
+			"description": "Clicks select the <cg>frontmost visible object</c> under the cursor. Click the same spot again to reach the visible object behind it.",
 			"default": true
 		},
 		"swipe": {

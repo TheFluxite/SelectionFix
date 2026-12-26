@@ -8,7 +8,7 @@ using namespace geode::prelude;
 
 namespace {
     constexpr float NEAR_PIXELS = 3.f;  // on screen
-    constexpr int MIN_ALPHA = 16;       // texture alpha times opacity, of 255
+    constexpr int MIN_ALPHA = AlphaMask::MIN_ALPHA;
 
     // Position in the drawing order: z order and order of arrival of every node from the
     // object layer down to the sprite. Compares like the scene graph draws.
@@ -43,6 +43,27 @@ namespace {
         return transform;
     }
 
+    // Whether a side of polygon `a` separates it from `b`. Both are convex.
+    bool hasGap(std::vector<CCPoint> const& a, std::vector<CCPoint> const& b) {
+        for (size_t i = 0; i < a.size(); i++) {
+            auto side = a[(i + 1) % a.size()] - a[i];
+            CCPoint axis { -side.y, side.x };
+            if (axis.x == 0 && axis.y == 0) continue;
+            auto range = [&](std::vector<CCPoint> const& points) {
+                float low = points[0].dot(axis), high = low;
+                for (auto const& point : points) {
+                    low = std::min(low, point.dot(axis));
+                    high = std::max(high, point.dot(axis));
+                }
+                return std::pair { low, high };
+            };
+            auto [lowA, highA] = range(a);
+            auto [lowB, highB] = range(b);
+            if (highA < lowB || highB < lowA) return true;
+        }
+        return false;
+    }
+
     struct Sprite {
         CCSprite* node;
         CCAffineTransform transform; // sprite to layer
@@ -54,11 +75,33 @@ namespace {
         bool additive;
         int light;                   // brightest channel of the sprite's color
 
-        bool isOpaque(CCPoint const& local) const {
+        CCPoint toTexel(CCPoint const& local) const {
             float s = (local.x - area.origin.x) / area.size.width;
             float t = (local.y - area.origin.y) / area.size.height;
-            if (s < 0 || t < 0 || s >= 1 || t >= 1) return false;
-            auto texel = origin + right * s + up * t;
+            return origin + right * s + up * t;
+        }
+
+        // Whether the convex hull of the picture overlaps a convex polygon of the layer.
+        // Unlike the whole frame, this leaves out the empty half of triangles.
+        bool outlineTouches(std::vector<CCPoint> polygon) const {
+            for (auto& point : polygon) {
+                point = toTexel(CCPointApplyAffineTransform(point, inverse));
+            }
+            return !mask->outline.empty()
+                && !hasGap(mask->outline, polygon) && !hasGap(polygon, mask->outline);
+        }
+
+        // Size of the hull in the layer.
+        float outlineArea() const {
+            float texelsPerUnit = right.getLength() * up.getLength() / (area.size.width * area.size.height);
+            float scale = std::abs(transform.a * transform.d - transform.b * transform.c);
+            return mask->outlineArea / texelsPerUnit * scale;
+        }
+
+        bool isOpaque(CCPoint const& local) const {
+            if (local.x < area.origin.x || local.y < area.origin.y) return false;
+            if (local.x >= area.getMaxX() || local.y >= area.getMaxY()) return false;
+            auto texel = toTexel(local);
             auto [alpha, brightness] = mask->at(
                 static_cast<int>(std::floor(texel.x)), static_cast<int>(std::floor(texel.y))
             );
@@ -191,12 +234,6 @@ namespace {
         return false;
     }
 
-    // Whether the sprite's skewed outline and the rect overlap (separating axis test).
-    bool outlineTouchesRect(Sprite const& sprite, CCRect const& rect) {
-        // The layer's axes were tested with the bounds, so the sprite's own axes remain.
-        return CCRectApplyAffineTransform(rect, sprite.inverse).intersectsRect(sprite.area);
-    }
-
     float layerUnitsPerPixel(CCNode* layer) {
         auto a = layer->convertToWorldSpace({ 0, 0 });
         auto b = layer->convertToWorldSpace({ 1, 0 });
@@ -212,6 +249,7 @@ std::vector<picker::Candidate> picker::atPoint(
         GameObject* object;
         Hit hit;
         DrawOrder order;
+        float area = 0; // only for hollow hits
     };
     std::vector<Found> found;
 
@@ -244,9 +282,9 @@ std::vector<picker::Candidate> picker::atPoint(
                 }
             }
             if (hit == Hit::None) {
-                auto local = CCPointApplyAffineTransform(point, sprite.inverse);
-                if (!hollow || !sprite.area.containsPoint(local)) return;
+                if (!hollow || !sprite.outlineTouches({ point })) return;
                 hit = Hit::Hollow;
+                best.area = std::max(best.area, sprite.outlineArea());
             }
             if (hit > best.hit) return;
             auto order = drawOrder(sprite.node, layer);
@@ -262,6 +300,8 @@ std::vector<picker::Candidate> picker::atPoint(
 
     std::stable_sort(found.begin(), found.end(), [](Found const& a, Found const& b) {
         if (a.hit != b.hit) return a.hit < b.hit;
+        // Large objects must not get in the way of the small one that was meant.
+        if (a.hit == Hit::Hollow && a.area != b.area) return a.area < b.area;
         return drawnBefore(b.order, a.order);
     });
 
@@ -283,7 +323,10 @@ std::vector<GameObject*> picker::inRect(
         bool hasSprite = forEachSprite(object, layer, rect, [&](Sprite const& sprite) {
             if (touched) return;
             touched = touchesRect(sprite, rect);
-            outlined = outlined || outlineTouchesRect(sprite, rect);
+            outlined = outlined || sprite.outlineTouches({
+                { rect.getMinX(), rect.getMinY() }, { rect.getMaxX(), rect.getMinY() },
+                { rect.getMaxX(), rect.getMaxY() }, { rect.getMinX(), rect.getMaxY() }
+            });
         });
         if (touched) visible.push_back(object);
         else if (outlined || (!hasSprite && rect.containsPoint(object->getPosition()))) {

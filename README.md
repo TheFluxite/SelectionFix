@@ -9,8 +9,8 @@ The game builds an unskewed box from an object's size, scale and X rotation. War
 ## What the mod does
 
 - A click tests the actual pixels of every object's sprites, with their real skew. The frontmost hit wins.
-- Clicking the same spot again goes one object further back.
-- If no pixel is hit, objects within 3 screen pixels count, then the empty middle of objects.
+- Clicking the same spot again goes one visible object further back.
+- If no pixel is hit, objects within 3 screen pixels count, then the empty middle of objects, smallest first. The middle ends at the outline of the picture.
 - Swipe selects objects whose visible pixels touch the box.
 - Clicks in delete mode follow the same rules.
 

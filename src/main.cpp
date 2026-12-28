@@ -32,11 +32,11 @@ namespace {
     GameObject* pickForClick(
         LevelEditorLayer* editor, CCPoint const& point, std::vector<picker::Candidate> const& candidates
     ) {
-        // Never goes on from visible objects to ones with nothing to see at this spot.
         std::vector<GameObject*> objects;
         auto best = Hit::None;
         for (auto const& c : candidates) {
-            if (!objects.empty() && c.hit != best) break;
+            // Never goes on from a real hit to a near miss, or from there to an empty middle.
+            if (!objects.empty() && c.hit != best && c.hit > Hit::Hidden) break;
             best = c.hit;
             if (editor->m_editorUI->canSelectObject(c.object)) objects.push_back(c.object);
         }
@@ -69,7 +69,14 @@ class $modify(LevelEditorLayer) {
         if (!enabled()) return LevelEditorLayer::objectAtPosition(position);
         auto boxHits = LevelEditorLayer::objectsAtPosition(position);
         auto candidates = picker::atPoint(this, position, boxHits);
-        return candidates.empty() ? nullptr : candidates.front().object;
+        if (!candidates.empty()) return candidates.front().object;
+
+        auto object = LevelEditorLayer::objectAtPosition(position);
+        if (!object || !picker::isWarped(object)) return object;
+        for (auto other : CCArrayExt<GameObject*>(boxHits)) {
+            if (!picker::isWarped(other)) return other;
+        }
+        return nullptr;
     }
 
     CCArray* objectsAtPosition(CCPoint position) {
@@ -78,6 +85,14 @@ class $modify(LevelEditorLayer) {
 
         auto candidates = picker::atPoint(this, position, boxHits);
         auto result = CCArray::create();
+
+        // Nothing warped was hit: the game's own choice, only without the wrong boxes.
+        if (candidates.empty()) {
+            for (auto object : CCArrayExt<GameObject*>(boxHits)) {
+                if (!picker::isWarped(object)) result->addObject(object);
+            }
+            return result;
+        }
 
         // The game would now pick the object that was clicked longest ago,
         // so it only gets the one it should take.
@@ -107,8 +122,9 @@ class $modify(LevelEditorLayer) {
         if (s_action != Action::Click || !enabled() || !Mod::get()->getSettingValue<bool>("swipe")) {
             return LevelEditorLayer::objectsInRect(rect, ignoreGroups);
         }
+        auto boxHits = LevelEditorLayer::objectsInRect(rect, ignoreGroups);
         auto result = CCArray::create();
-        for (auto object : picker::inRect(this, rect, ignoreGroups)) result->addObject(object);
+        for (auto object : picker::inRect(this, rect, ignoreGroups, boxHits)) result->addObject(object);
         return result;
     }
 };

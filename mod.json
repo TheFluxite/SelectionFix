@@ -8,26 +8,26 @@
 	},
 	"id": "ashley.selection-fix",
 	"name": "Ashley's Selection Fix",
-	"version": "v1.0.0",
+	"version": "v1.0.1",
 	"developer": "ashley",
-	"description": "The editor selects the object you actually see and click, instead of whatever hitbox happens to be there.",
+	"description": "Warped objects in the editor are selected by what you see, instead of by a hitbox that does not match them.",
 	"settings": {
 		"enabled": {
 			"type": "bool",
 			"name": "Enabled",
-			"description": "Clicks select the <cg>frontmost visible object</c> under the cursor. Click the same spot again to reach the visible object behind it.",
+			"description": "Clicks only select <cg>warped objects</c> where their picture is. Click the same spot again to reach the objects behind. Spots without warped objects work like in the normal game.",
 			"default": true
 		},
 		"swipe": {
 			"type": "bool",
 			"name": "Fix Swipe",
-			"description": "Swipe selects only objects whose <cg>visible parts</c> touch the swipe box.",
+			"description": "Swipe selects only warped objects whose <cg>picture</c> touches the swipe box.",
 			"default": true
 		},
 		"hollow": {
 			"type": "bool",
 			"name": "Select Empty Middles",
-			"description": "If you click or swipe where <cy>nothing visible</c> is, objects with an empty middle, like outline blocks, can still be selected.",
+			"description": "If you click or swipe where <cy>nothing else</c> is, warped objects with an empty middle, like outline blocks, can still be selected.",
 			"default": true
 		}
 	}

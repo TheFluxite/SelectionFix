@@ -2,7 +2,6 @@
 #include "AlphaMask.hpp"
 #include <algorithm>
 #include <cmath>
-#include <unordered_set>
 
 using namespace geode::prelude;
 
@@ -98,7 +97,8 @@ namespace {
             return mask->outlineArea / texelsPerUnit * scale;
         }
 
-        bool isOpaque(CCPoint const& local) const {
+        // Whether the picture has a pixel here. With `seen`, one that is not faded out.
+        bool hasPixel(CCPoint const& local, bool seen) const {
             if (local.x < area.origin.x || local.y < area.origin.y) return false;
             if (local.x >= area.getMaxX() || local.y >= area.getMaxY()) return false;
             auto texel = toTexel(local);
@@ -106,12 +106,23 @@ namespace {
                 static_cast<int>(std::floor(texel.x)), static_cast<int>(std::floor(texel.y))
             );
             // Added to what is behind it, so black is invisible.
-            if (additive) return brightness * light / 255 * opacity / 255 >= MIN_ALPHA;
-            return alpha * opacity / 255 >= MIN_ALPHA;
+            int strength = additive ? brightness : alpha;
+            if (seen) strength = strength * (additive ? light : 255) / 255 * opacity / 255;
+            return strength >= MIN_ALPHA;
         }
 
-        bool isOpaqueAt(CCPoint const& layerPoint) const {
-            return isOpaque(CCPointApplyAffineTransform(layerPoint, inverse));
+        bool hasPixelAt(CCPoint const& layerPoint, bool seen) const {
+            return hasPixel(CCPointApplyAffineTransform(layerPoint, inverse), seen);
+        }
+
+        bool hasPixelNear(CCPoint const& layerPoint, float radius, bool seen) const {
+            for (int i = 0; i < 16; i++) {
+                float angle = i * 0.7853982f;
+                float distance = i < 8 ? radius : radius / 2;
+                CCPoint offset { std::cos(angle) * distance, std::sin(angle) * distance };
+                if (hasPixelAt(layerPoint + offset, seen)) return true;
+            }
+            return false;
         }
     };
 
@@ -161,15 +172,12 @@ namespace {
     }
 
     // Calls `visit` for every sprite of the object, without its glow, that may touch `rect`.
-    // Returns whether the object has any sprite at all.
     template <class F>
-    bool forEachSprite(CCNode* node, GameObject* object, CCNode* layer, CCRect const& rect, F&& visit) {
-        bool any = false;
-        if (node == object->m_glowSprite) return false;
+    void forEachSprite(CCNode* node, GameObject* object, CCNode* layer, CCRect const& rect, F&& visit) {
+        if (node == object->m_glowSprite) return;
         if (auto ccSprite = typeinfo_cast<CCSprite*>(node)) {
             auto size = ccSprite->getTextureRect().size;
             if (ccSprite->getTexture() && size.width > 0 && size.height > 0) {
-                any = true;
                 CCRect area { ccSprite->getOffsetPosition(), size };
                 auto bounds = CCRectApplyAffineTransform(area, toLayer(node, layer));
                 if (bounds.intersectsRect(rect)) {
@@ -178,20 +186,18 @@ namespace {
             }
         }
         for (auto child : CCArrayExt<CCNode*>(node->getChildren())) {
-            if (child->isVisible()) any |= forEachSprite(child, object, layer, rect, visit);
+            if (child->isVisible()) forEachSprite(child, object, layer, rect, visit);
         }
-        return any;
     }
 
     template <class F>
-    bool forEachSprite(GameObject* object, CCNode* layer, CCRect const& rect, F&& visit) {
-        bool any = forEachSprite(object, object, layer, rect, visit);
+    void forEachSprite(GameObject* object, CCNode* layer, CCRect const& rect, F&& visit) {
+        forEachSprite(object, object, layer, rect, visit);
         // The detail sprite usually sits in a different batch node.
         auto detail = object->m_colorSprite;
         if (detail && detail->getParent() != object) {
-            any |= forEachSprite(detail, object, layer, rect, visit);
+            forEachSprite(detail, object, layer, rect, visit);
         }
-        return any;
     }
 
     bool touchesRect(Sprite const& sprite, CCRect const& rect) {
@@ -203,7 +209,7 @@ namespace {
                     rect.origin.x + rect.size.width * i / STEPS,
                     rect.origin.y + rect.size.height * j / STEPS
                 };
-                if (sprite.isOpaqueAt(point)) return true;
+                if (sprite.hasPixelAt(point, false)) return true;
             }
         }
 
@@ -227,7 +233,7 @@ namespace {
                     area.origin.x + (c + 0.5f) / columns * area.size.width,
                     area.origin.y + (r + 0.5f) / rows * area.size.height
                 };
-                if (!sprite.isOpaque(point)) continue;
+                if (!sprite.hasPixel(point, false)) continue;
                 if (rect.containsPoint(CCPointApplyAffineTransform(point, sprite.transform))) return true;
             }
         }
@@ -240,6 +246,11 @@ namespace {
         float pixels = a.getDistance(b) * CCEGLView::get()->getScaleX();
         return pixels > 0 ? 1 / pixels : 1;
     }
+}
+
+bool picker::isWarped(GameObject* object) {
+    // Half a turn more on one axis is just a flip.
+    return std::abs(std::remainder(object->getRotationX() - object->getRotationY(), 180.f)) > 0.01f;
 }
 
 std::vector<picker::Candidate> picker::atPoint(
@@ -258,44 +269,45 @@ std::vector<picker::Candidate> picker::atPoint(
     CCRect around { point.x - radius, point.y - radius, radius * 2, radius * 2 };
     bool hollow = Mod::get()->getSettingValue<bool>("hollow");
 
-    std::unordered_set<GameObject*> boxOnly;
-    for (auto object : CCArrayExt<GameObject*>(boxHits)) boxOnly.insert(object);
-
-    for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
-        // Objects outside the screen have no parent, but the game's boxes may still reach here.
-        if (!object->getParent()) {
-            boxOnly.erase(object);
-            continue;
-        }
-        if (!editor->validGroup(object, true)) continue;
-
-        Found best { object, Hit::None, {} };
-        bool hasSprite = forEachSprite(object, layer, around, [&](Sprite const& sprite) {
+    auto examine = [&](GameObject* object, bool warped) {
+        Found best { object, warped ? Hit::None : Hit::Box, {} };
+        // Toggled off objects are invisible and not even part of the scene.
+        bool shown = object->isVisible() && object->getParent();
+        forEachSprite(object, layer, around, [&](Sprite const& sprite) {
             auto hit = Hit::None;
-            if (object->isVisible()) {
-                if (sprite.isOpaqueAt(point)) hit = Hit::Visible;
-                for (int i = 0; hit == Hit::None && i < 16; i++) {
-                    float angle = i * 0.7853982f;
-                    float distance = i < 8 ? radius : radius / 2;
-                    CCPoint offset { std::cos(angle) * distance, std::sin(angle) * distance };
-                    if (sprite.isOpaqueAt(point + offset)) hit = Hit::Near;
-                }
+            if (shown && sprite.hasPixelAt(point, true)) hit = Hit::Visible;
+            else if (!warped) return;
+            else if (shown && sprite.hasPixelNear(point, radius, true)) hit = Hit::Near;
+            else if (sprite.hasPixelAt(point, false) || sprite.hasPixelNear(point, radius, false)) {
+                hit = Hit::Hidden;
             }
-            if (hit == Hit::None) {
-                if (!hollow || !sprite.outlineTouches({ point })) return;
+            else if (hollow && sprite.outlineTouches({ point })) {
                 hit = Hit::Hollow;
                 best.area = std::max(best.area, sprite.outlineArea());
             }
-            if (hit > best.hit) return;
+            if (hit == Hit::None || hit > best.hit) return;
             auto order = drawOrder(sprite.node, layer);
             if (hit < best.hit || drawnBefore(best.order, order)) {
                 best.hit = hit;
                 best.order = std::move(order);
             }
         });
-        if (hasSprite) boxOnly.erase(object);
-        else if (hollow && boxOnly.contains(object)) best.hit = Hit::Hollow;
         if (best.hit != Hit::None) found.push_back(std::move(best));
+    };
+
+    for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
+        if (isWarped(object) && editor->validGroup(object, true)) examine(object, true);
+    }
+
+    std::vector<GameObject*> normal;
+    for (auto object : CCArrayExt<GameObject*>(boxHits)) {
+        if (!isWarped(object)) normal.push_back(object);
+    }
+    // Near misses and empty middles never compete with an object that was really hit.
+    if (!normal.empty()) {
+        std::erase_if(found, [](Found const& f) { return f.hit > Hit::Hidden; });
+        if (found.empty()) return {};
+        for (auto object : normal) examine(object, false);
     }
 
     std::stable_sort(found.begin(), found.end(), [](Found const& a, Found const& b) {
@@ -311,16 +323,20 @@ std::vector<picker::Candidate> picker::atPoint(
 }
 
 std::vector<GameObject*> picker::inRect(
-    LevelEditorLayer* editor, CCRect const& rect, bool ignoreLayers
+    LevelEditorLayer* editor, CCRect const& rect, bool ignoreLayers, CCArray* boxHits
 ) {
     CCNode* layer = editor->m_objectLayer;
-    std::vector<GameObject*> visible, hollow;
+    std::vector<GameObject*> result, hollow;
 
+    for (auto object : CCArrayExt<GameObject*>(boxHits)) {
+        if (!isWarped(object)) result.push_back(object);
+    }
     for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
+        if (!isWarped(object)) continue;
         if (!ignoreLayers && !editor->validGroup(object, true)) continue;
 
         bool touched = false, outlined = false;
-        bool hasSprite = forEachSprite(object, layer, rect, [&](Sprite const& sprite) {
+        forEachSprite(object, layer, rect, [&](Sprite const& sprite) {
             if (touched) return;
             touched = touchesRect(sprite, rect);
             outlined = outlined || sprite.outlineTouches({
@@ -328,12 +344,10 @@ std::vector<GameObject*> picker::inRect(
                 { rect.getMaxX(), rect.getMaxY() }, { rect.getMinX(), rect.getMaxY() }
             });
         });
-        if (touched) visible.push_back(object);
-        else if (outlined || (!hasSprite && rect.containsPoint(object->getPosition()))) {
-            hollow.push_back(object);
-        }
+        if (touched) result.push_back(object);
+        else if (outlined) hollow.push_back(object);
     }
 
-    if (visible.empty() && Mod::get()->getSettingValue<bool>("hollow")) return hollow;
-    return visible;
+    if (result.empty() && Mod::get()->getSettingValue<bool>("hollow")) return hollow;
+    return result;
 }
